@@ -203,7 +203,16 @@ function splitText(txt){
 async function getSents(n){
   if(cache[n])return cache[n];
   const t=await (await pdf.getPage(n)).getTextContent();
-  return cache[n]=splitText(t.items.map(x=>x.str).join('').replace(/\s+/g,' ').trim());
+  /* 去除 PDF 裡重疊重複的文字（粗體/陰影常造成同一行出現兩次） */
+  const seen=new Set();
+  const items=t.items.filter(x=>{
+    if(!x.str.trim())return true;
+    const key=x.str+'|'+Math.round(x.transform[4]/2)+'|'+Math.round(x.transform[5]/2);
+    if(seen.has(key))return false;seen.add(key);return true;
+  });
+  const sents=splitText(items.map(x=>x.str).join('').replace(/\s+/g,' ').trim());
+  /* 連續重複的句子只留一句 */
+  return cache[n]=sents.filter((s,i)=>s!==sents[i-1]);
 }
 async function render(){
   const p=$('p');p.innerHTML='';const s=await getSents(cur);
@@ -226,7 +235,8 @@ function mark(i){
   const el=document.querySelector('.s.on');if(el)el.scrollIntoView({block:'center',behavior:'smooth'});
 }
 async function speakFrom(pg,si){
-  synth.cancel();const my=++tk;playing=true;$('play').textContent='⏸ 停止朗讀';
+  if(synth.speaking||synth.pending)synth.cancel();
+  const my=++tk;playing=true;$('play').textContent='⏸ 停止朗讀';
   if(pg!==cur)await show(pg,false);if(my!==tk)return;
   const sents=await getSents(pg);
   if(si>=sents.length){
@@ -237,8 +247,10 @@ async function speakFrom(pg,si){
   const u=new SpeechSynthesisUtterance(sents[si]);
   const v=voices[+$('v').value];if(v){u.voice=v;u.lang=v.lang}else u.lang='zh-TW';
   u.rate=+$('r').value;
-  u.onend=()=>{if(my===tk)speakFrom(pg,si+1)};
-  u.onerror=()=>{if(my===tk&&playing)speakFrom(pg,si+1)};
+  let moved=false; /* onend 與 onerror 可能都觸發，只往下一句一次 */
+  const next=()=>{if(moved||my!==tk||!playing)return;moved=true;speakFrom(pg,si+1)};
+  u.onend=next;
+  u.onerror=e=>{if(e&&(e.error==='canceled'||e.error==='interrupted'))return;next()};
   synth.speak(u);
 }
 
